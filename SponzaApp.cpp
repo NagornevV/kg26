@@ -67,6 +67,8 @@ SponzaApp::~SponzaApp()
         mObserverLines->Unmap(0, nullptr);
     if (mTerrainCbMappedData)
         mTerrainConstantBuffer->Unmap(0, nullptr);
+    if (mDemoInstanceMappedData)
+        mDemoInstanceBuffer->Unmap(0, nullptr);
 
     if (mCbMappedData)
     {
@@ -126,6 +128,8 @@ bool SponzaApp::Initialize()
         mSrvHeap.Get(), kGBufferSrvStart, mCbvSrvUavDescriptorSize);
 
     BuildRenderingSystem();
+    mTemporalAA.Initialize(md3dDevice.Get(), mSrvHeap.Get(), kTemporalSrvStart,
+        mCbvSrvUavDescriptorSize, mClientWidth, mClientHeight, mBackBufferFormat);
     BuildShadowResources();
     BuildParticleResources();
     CreateWhiteTexture();
@@ -172,7 +176,10 @@ void SponzaApp::OnResize()
     {
         mGBuffer.Resize(md3dDevice.Get(), mClientWidth, mClientHeight,
             mSrvHeap.Get(), kGBufferSrvStart, mCbvSrvUavDescriptorSize);
+        if (mTemporalAA.Initialized())
+            mTemporalAA.Resize(md3dDevice.Get(), mSrvHeap.Get(), mClientWidth, mClientHeight);
     }
+    mResetTemporal = true;
 }
 
 void SponzaApp::OnKeyboardInput(WPARAM key)
@@ -195,6 +202,27 @@ void SponzaApp::OnKeyboardInput(WPARAM key)
         mObserverVisible = !mObserverVisible;
     else if (key == VK_F2)
         mTerrainCulling = !mTerrainCulling;
+    else if (key == VK_F3)
+    {
+        mTaaEnabled = !mTaaEnabled;
+        mResetTemporal = true;
+    }
+    else if (key == VK_F4)
+        mShowMotionVectors = !mShowMotionVectors;
+    else if (key == VK_F5)
+        mTaaClamp = !mTaaClamp;
+    else if (key == VK_F6)
+        mTaaReprojection = !mTaaReprojection;
+    else if (key == VK_F7)
+        mDemoMoving = !mDemoMoving;
+    else if (key == VK_F8)
+    {
+        mCameraTarget = { 0.f, 110.f, 1400.f };
+        mRadius = 600.f; mPitch = 0.15f; mYaw = 0.25f;
+        mResetTemporal = true;
+    }
+    else if (key == VK_F9)
+        mResetTemporal = true;
     else if (key == 'L')
         mTerrainAdaptiveLod = !mTerrainAdaptiveLod;
     else if (key == 'K')
@@ -205,11 +233,13 @@ void SponzaApp::OnKeyboardInput(WPARAM key)
     {
         mCameraTarget = { 5896.f, 400.f, 0.f };
         mRadius = 6000.f; mPitch = 0.55f; mYaw = XM_PI;
+        mResetTemporal = true;
     }
     else if (key == 'J')
     {
         mCameraTarget = { 0.f, 100.f, 0.f };
         mRadius = 1000.f; mPitch = -0.1f; mYaw = 0.f;
+        mResetTemporal = true;
     }
 
     UpdateWindowCaption();
@@ -335,6 +365,31 @@ void SponzaApp::Update(const GameTimer& gt)
         XMVectorSet(0.f, 1.f, 0.f, 0.f));
     XMMATRIX proj = XMLoadFloat4x4(&mProj);
 
+    const XMMATRIX unjitteredViewProj = view * proj;
+    XMStoreFloat4x4(&mCurrentViewProj, unjitteredViewProj);
+    if (mDemoMoving)
+        mDemoTime += gt.DeltaTime();
+    mDemoInstance.PositionScale = { sinf(mDemoTime * 1.3f) * 220.f, 110.f, 1400.f, 120.f };
+    const bool resetFrame = mResetTemporal;
+    if (resetFrame)
+    {
+        mPreviousViewProj = mCurrentViewProj;
+        mDemoInstance.PreviousPositionScale = mDemoInstance.PositionScale;
+        mTemporalAA.ResetHistory();
+        mTaaFrame = 0;
+        mResetTemporal = false;
+    }
+    memcpy(mDemoInstanceMappedData, &mDemoInstance, sizeof(mDemoInstance));
+    XMFLOAT4X4 rasterProjection;
+    XMStoreFloat4x4(&rasterProjection, proj);
+    if (mTaaEnabled)
+    {
+        const UINT sample = mTaaFrame++ % 8 + 1;
+        rasterProjection._31 += (TemporalAA::Halton(sample, 2) - 0.5f) * 2.f / mClientWidth;
+        rasterProjection._32 -= (TemporalAA::Halton(sample, 3) - 0.5f) * 2.f / mClientHeight;
+    }
+    const XMMATRIX rasterViewProj = view * XMLoadFloat4x4(&rasterProjection);
+
     mUVOffset.x = fmodf(gt.TotalTime() * mUVScrollSpeed, 1.f);
     mUVOffset.y = fmodf(gt.TotalTime() * mUVScrollSpeed * 0.5f, 1.f);
 
@@ -347,7 +402,10 @@ void SponzaApp::Update(const GameTimer& gt)
 
     CBPerObject cb = {};
     XMStoreFloat4x4(&cb.World, XMMatrixTranspose(world));
-    XMStoreFloat4x4(&cb.ViewProj, XMMatrixTranspose(view * proj));
+    XMStoreFloat4x4(&cb.ViewProj, XMMatrixTranspose(rasterViewProj));
+    XMStoreFloat4x4(&cb.PreviousWorld, XMMatrixTranspose(world));
+    XMStoreFloat4x4(&cb.CurrentViewProj, XMMatrixTranspose(unjitteredViewProj));
+    XMStoreFloat4x4(&cb.PreviousViewProj, XMMatrixTranspose(XMLoadFloat4x4(&mPreviousViewProj)));
     cb.ObjectColor = { 1.f, 1.f, 1.f };
     cb.UVScale = mUVScale;
     cb.UVOffset = mUVOffset;
@@ -391,11 +449,18 @@ void SponzaApp::Update(const GameTimer& gt)
     XMVECTOR cameraRight = XMVector3Normalize(XMVector3Cross(worldUp, cameraForward));
     XMVECTOR cameraUp = XMVector3Normalize(XMVector3Cross(cameraForward, cameraRight));
     CBParticleRender particleRender = {};
-    XMStoreFloat4x4(&particleRender.ViewProj, XMMatrixTranspose(view * proj));
+    XMStoreFloat4x4(&particleRender.ViewProj, XMMatrixTranspose(rasterViewProj));
     XMStoreFloat3(&particleRender.CameraRight, cameraRight);
     XMStoreFloat3(&particleRender.CameraUp, cameraUp);
     particleRender.EyePosition = mEyePos;
     particleRender.ParticleSize = 15.f;
+    particleRender.CurrentViewProj = cb.CurrentViewProj;
+    particleRender.PreviousViewProj = cb.PreviousViewProj;
+    particleRender.PreviousCameraRight = resetFrame ? particleRender.CameraRight : mPreviousCameraRight;
+    particleRender.PreviousCameraUp = resetFrame ? particleRender.CameraUp : mPreviousCameraUp;
+    particleRender.FrameTime = particleCompute.DeltaTime;
+    mPreviousCameraRight = particleRender.CameraRight;
+    mPreviousCameraUp = particleRender.CameraUp;
     memcpy(mParticleRenderCbMappedData, &particleRender, sizeof(particleRender));
     UpdateWindowCaption();
 }
@@ -466,6 +531,22 @@ void SponzaApp::Draw(const GameTimer& gt)
         mCommandList->DrawIndexedInstanced(36, mVisibleObjectCount, 0, 0, 0);
     }
 
+    {
+        mRenderingSystem.BeginInstancedGeometryPass(mCommandList.Get(), mWireframe);
+        mCommandList->SetGraphicsRootDescriptorTable(0, mSrvHeap->GetGPUDescriptorHandleForHeapStart());
+        const CD3DX12_GPU_DESCRIPTOR_HANDLE white(mSrvHeap->GetGPUDescriptorHandleForHeapStart(),
+            1, mCbvSrvUavDescriptorSize);
+        for (UINT slot = 1; slot <= 3; ++slot)
+            mCommandList->SetGraphicsRootDescriptorTable(slot, white);
+        const XMFLOAT3 color = { 1.f, 0.28f, 0.06f };
+        mCommandList->SetGraphicsRoot32BitConstants(4, 3, &color, 0);
+        const D3D12_VERTEX_BUFFER_VIEW views[] = { mCubeVbView, mDemoInstanceView };
+        mCommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        mCommandList->IASetVertexBuffers(0, 2, views);
+        mCommandList->IASetIndexBuffer(&mCubeIbView);
+        mCommandList->DrawIndexedInstanced(36, 1, 0, 0, 0);
+    }
+
     // ---------- Tessellation pass: displacement + normal map ----------
     mRenderingSystem.BeginTessellationPass(mCommandList.Get(), mWireframe);
     const XMFLOAT3 surfaceColor = { 1.f, 1.f, 1.f };
@@ -507,10 +588,7 @@ void SponzaApp::Draw(const GameTimer& gt)
         D3D12_RESOURCE_STATE_RENDER_TARGET);
     mCommandList->ResourceBarrier(1, &toRT);
 
-    float bg[] = { 0.02f, 0.02f, 0.025f, 1.f };
-    mCommandList->ClearRenderTargetView(CurrentBackBufferView(), bg, 0, nullptr);
-    auto cbv = CurrentBackBufferView();
-    mCommandList->OMSetRenderTargets(1, &cbv, true, nullptr);
+    mTemporalAA.BeginScene(mCommandList.Get());
 
     mRenderingSystem.BeginLightingPass(mCommandList.Get(), mSrvHeap.Get(),
         kGBufferSrvStart, kLightCbvIndex, mCbvSrvUavDescriptorSize);
@@ -533,6 +611,16 @@ void SponzaApp::Draw(const GameTimer& gt)
     mCommandList->IASetIndexBuffer(nullptr);
     mCommandList->DrawInstanced(4, 1, 0, 0);
 
+    TemporalSettings temporal;
+    temporal.Enabled = mTaaEnabled;
+    temporal.ClampHistory = mTaaClamp;
+    temporal.Reproject = mTaaReprojection;
+    temporal.ShowVelocity = mShowMotionVectors;
+    temporal.Gamma = mGammaCorrectionEnabled;
+    temporal.Vignette = mVignetteEnabled;
+    mTemporalAA.ResolveAndPresent(mCommandList.Get(), mSrvHeap.Get(),
+        kGBufferSrvStart + GBuffer::VelocityIndex, CurrentBackBufferView(), temporal);
+
     if (mObserverVisible)
         DrawCullingObserver();
 
@@ -548,6 +636,8 @@ void SponzaApp::Draw(const GameTimer& gt)
     ThrowIfFailed(mSwapChain->Present(1, 0));
     mCurrBackBuffer = (mCurrBackBuffer + 1) % kSwapChainBufferCount;
     FlushCommandQueue();
+    mPreviousViewProj = mCurrentViewProj;
+    mDemoInstance.PreviousPositionScale = mDemoInstance.PositionScale;
 }
 
 void SponzaApp::BuildTerrain()
@@ -620,6 +710,7 @@ void SponzaApp::BuildCullingObserver()
     {
         const auto& object = mSceneObjects[i];
         instances[i].PositionScale = { object.Position.x, object.Position.y, object.Position.z, object.Scale };
+        instances[i].PreviousPositionScale = instances[i].PositionScale;
     }
     mObserverAllInstances->Unmap(0, nullptr);
     mObserverAllInstancesView = { mObserverAllInstances->GetGPUVirtualAddress(),
@@ -1137,6 +1228,9 @@ void SponzaApp::BuildShadersAndInputLayout()
     mInstancedInputLayout.push_back(
         { "INSTANCE_DATA", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0,
           D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 });
+    mInstancedInputLayout.push_back(
+        { "PREV_INSTANCE_DATA", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16,
+          D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 });
 }
 
 void SponzaApp::BuildRenderingSystem()
@@ -1440,7 +1534,7 @@ bool SponzaApp::FindRayHit(const XMFLOAT3& origin, const XMFLOAT3& direction,
 void SponzaApp::BuildTessellatedSurface()
 {
     // Площадка пола внутри Sponza. X и Z задают её границы,
-    // Y — высоту пола в координатах модели.
+    // Y - высоту пола в координатах модели.
     const float extent = 700.f;
     const float height = 10.f;
     const Vertex vertices[4] =
@@ -1544,6 +1638,11 @@ void SponzaApp::BuildInstanceBuffer()
     mInstanceVbView.BufferLocation = mInstanceBuffer->GetGPUVirtualAddress();
     mInstanceVbView.SizeInBytes = byteSize;
     mInstanceVbView.StrideInBytes = sizeof(InstanceData);
+    auto demoDesc = CD3DX12_RESOURCE_DESC::Buffer(sizeof(InstanceData));
+    ThrowIfFailed(md3dDevice->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE,
+        &demoDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&mDemoInstanceBuffer)));
+    ThrowIfFailed(mDemoInstanceBuffer->Map(0, nullptr, reinterpret_cast<void**>(&mDemoInstanceMappedData)));
+    mDemoInstanceView = { mDemoInstanceBuffer->GetGPUVirtualAddress(), sizeof(InstanceData), sizeof(InstanceData) };
 }
 
 std::array<FrustumPlane, 6> SponzaApp::ExtractFrustumPlanes(const XMMATRIX& viewProj) const
@@ -1660,8 +1759,8 @@ void SponzaApp::UpdateVisibleInstances(const XMMATRIX& viewProj)
     for (UINT objectIndex : visible)
     {
         const SceneObject& object = mSceneObjects[objectIndex];
-        mVisibleInstances.push_back({ { object.Position.x, object.Position.y,
-            object.Position.z, object.Scale } });
+        const XMFLOAT4 transform = { object.Position.x, object.Position.y, object.Position.z, object.Scale };
+        mVisibleInstances.push_back({ transform, transform });
     }
     mVisibleObjectCount = static_cast<UINT>(mVisibleInstances.size());
     if (mVisibleObjectCount > 0)
@@ -1677,7 +1776,13 @@ void SponzaApp::UpdateWindowCaption()
         + (mTerrainCulling ? L"ON" : L"OFF") + L" | L LOD "
         + (mTerrainAdaptiveLod ? L"adaptive" : L"MAX") + L" | K skirts "
         + (mTerrainSkirts ? L"ON" : L"OFF") + L" | B colors | H/J camera | ";
-    mMainWndCaption = terrainCaption + L"Sponza - WASD+Shift: move | LMB: shoot | RMB: orbit | T: observer "
+    const std::wstring taaCaption = L"TAA F3:" + std::wstring(mTaaEnabled ? L"ON" : L"OFF")
+        + L" F4:motion " + (mShowMotionVectors ? L"ON" : L"OFF")
+        + L" F5:clamp " + (mTaaClamp ? L"ON" : L"OFF")
+        + L" F6:reproject " + (mTaaReprojection ? L"ON" : L"OFF")
+        + L" F7:object " + (mDemoMoving ? L"moving" : L"paused")
+        + L" F8:demo F9:reset | ";
+    mMainWndCaption = taaCaption + terrainCaption + L"Sponza - WASD+Shift: move | LMB: shoot | RMB: orbit | T: observer "
         + std::wstring(mObserverVisible ? L"ON" : L"OFF")
         + L" | F: wireframe"
         L" | C: culling " + std::wstring(mFrustumCullingEnabled ? L"ON" : L"OFF")

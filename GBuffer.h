@@ -7,11 +7,13 @@
 using Microsoft::WRL::ComPtr;
 
 // GBuffer хранит геометрию сцены для deferred rendering:
-// 0 - Albedo, 1 - Normal, 2 - Position.
+// 0 - Albedo, 1 - Normal, 2 - Position, 3 - Velocity (UV).
 class GBuffer
 {
 public:
-    static const int BufferCount = 3;
+    static const int SurfaceBufferCount = 3;
+    static const int VelocityIndex = SurfaceBufferCount;
+    static const int BufferCount = SurfaceBufferCount + 1;
 
     void Initialize(ID3D12Device* device, UINT width, UINT height,
         ID3D12DescriptorHeap* srvHeap, UINT srvStartIndex,
@@ -42,7 +44,8 @@ private:
     {
         DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_R16G16B16A16_FLOAT,
-        DXGI_FORMAT_R16G16B16A16_FLOAT
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R16G16_FLOAT
     };
     ComPtr<ID3D12Resource> mBuffers[BufferCount];
     ComPtr<ID3D12DescriptorHeap> mRtvHeap;

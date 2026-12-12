@@ -109,12 +109,16 @@ private:
     ComPtr<ID3D12PipelineState> mObserverInstancesPSO;
     ComPtr<ID3D12PipelineState> mObserverLinesPSO;
 
-    ComPtr<ID3DBlob> mGeometryVS;
-    ComPtr<ID3DBlob> mInstancedGeometryVS;
-    ComPtr<ID3DBlob> mGeometryPS;
+    ComPtr<ID3DBlob> mSponzaVS;
+    ComPtr<ID3DBlob> mSponzaPS;
+    ComPtr<ID3DBlob> mCubesVS;
+    ComPtr<ID3DBlob> mCubesPS;
+    ComPtr<ID3DBlob> mTerrainVS;
+    ComPtr<ID3DBlob> mTerrainPS;
     ComPtr<ID3DBlob> mTessellationVS;
     ComPtr<ID3DBlob> mTessellationHS;
     ComPtr<ID3DBlob> mTessellationDS;
+    ComPtr<ID3DBlob> mTessellationPS;
     ComPtr<ID3DBlob> mLightingVS;
     ComPtr<ID3DBlob> mLightingPS;
     ComPtr<ID3DBlob> mShadowVS;
@@ -127,6 +131,8 @@ private:
     ComPtr<ID3D12PipelineState> mGeometryWirePSO;
     ComPtr<ID3D12PipelineState> mInstancedGeometryPSO;
     ComPtr<ID3D12PipelineState> mInstancedGeometryWirePSO;
+    ComPtr<ID3D12PipelineState> mTerrainPSO;
+    ComPtr<ID3D12PipelineState> mTerrainWirePSO;
     ComPtr<ID3D12PipelineState> mTessellationPSO;
     ComPtr<ID3D12PipelineState> mTessellationWirePSO;
     ComPtr<ID3D12PipelineState> mLightingPSO;

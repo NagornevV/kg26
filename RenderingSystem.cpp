@@ -1,4 +1,5 @@
 #include "RenderingSystem.h"
+#include "TemporalAA.h"
 #include <stdexcept>
 
 #pragma comment(lib, "d3dcompiler.lib")
@@ -16,10 +17,14 @@ static ComPtr<ID3DBlob> CompileShader(const wchar_t* file, const char* entry, co
 #endif
     ComPtr<ID3DBlob> byteCode;
     ComPtr<ID3DBlob> errors;
-    HRESULT hr = D3DCompileFromFile(file, nullptr, nullptr, entry, target,
+    HRESULT hr = D3DCompileFromFile(file, nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, target,
         flags, 0, &byteCode, &errors);
     if (FAILED(hr) && errors)
+    {
         OutputDebugStringA((char*)errors->GetBufferPointer());
+        throw std::runtime_error(std::string("Shader compilation failed (") + entry + "): "
+            + static_cast<const char*>(errors->GetBufferPointer()));
+    }
     ThrowIfFailedRS(hr);
     return byteCode;
 }
@@ -75,7 +80,7 @@ void RenderingSystem::BeginGeometryPass(ID3D12GraphicsCommandList* cmdList, GBuf
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtvs[GBuffer::BufferCount] =
     {
-        gbuffer->Rtv(0), gbuffer->Rtv(1), gbuffer->Rtv(2)
+        gbuffer->Rtv(0), gbuffer->Rtv(1), gbuffer->Rtv(2), gbuffer->Rtv(3)
     };
     cmdList->OMSetRenderTargets(GBuffer::BufferCount, rtvs, false, &dsv);
 }
@@ -83,7 +88,7 @@ void RenderingSystem::BeginGeometryPass(ID3D12GraphicsCommandList* cmdList, GBuf
 void RenderingSystem::BeginTerrainPass(ID3D12GraphicsCommandList* cmdList, bool wireframe)
 {
     // Preserve existing GBuffer/depth so terrain and Sponza share the same scene.
-    cmdList->SetPipelineState(wireframe ? mGeometryWirePSO.Get() : mGeometryPSO.Get());
+    cmdList->SetPipelineState(wireframe ? mTerrainWirePSO.Get() : mTerrainPSO.Get());
     cmdList->SetGraphicsRootSignature(mGeometryRootSignature.Get());
 }
 
@@ -132,7 +137,7 @@ void RenderingSystem::BeginParticlePass(ID3D12GraphicsCommandList* cmdList, GBuf
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtvs[GBuffer::BufferCount] =
     {
-        gbuffer->Rtv(0), gbuffer->Rtv(1), gbuffer->Rtv(2)
+        gbuffer->Rtv(0), gbuffer->Rtv(1), gbuffer->Rtv(2), gbuffer->Rtv(3)
     };
     cmdList->OMSetRenderTargets(GBuffer::BufferCount, rtvs, false, &dsv);
 }
@@ -190,9 +195,9 @@ void RenderingSystem::BuildObserverPipeline(ID3D12Device* device, DXGI_FORMAT ba
     ThrowIfFailedRS(device->CreateRootSignature(0, serialized->GetBufferPointer(),
         serialized->GetBufferSize(), IID_PPV_ARGS(&mObserverRootSignature)));
 
-    const auto vs = CompileShader(L"shader.hlsl", "ObserverVS", "vs_5_0");
-    const auto instancesVs = CompileShader(L"shader.hlsl", "ObserverInstancesVS", "vs_5_0");
-    const auto ps = CompileShader(L"shader.hlsl", "ObserverPS", "ps_5_0");
+    const auto vs = CompileShader(L"shaders/Observer.hlsl", "ObserverVS", "vs_5_0");
+    const auto instancesVs = CompileShader(L"shaders/Observer.hlsl", "ObserverInstancesVS", "vs_5_0");
+    const auto ps = CompileShader(L"shaders/Observer.hlsl", "ObserverPS", "ps_5_0");
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline = {};
     pipeline.pRootSignature = mObserverRootSignature.Get();
     pipeline.InputLayout = { inputLayout.data(), static_cast<UINT>(inputLayout.size()) };
@@ -262,7 +267,7 @@ void RenderingSystem::BuildGeometryRootSignature(ID3D12Device* device)
 void RenderingSystem::BuildLightingRootSignature(ID3D12Device* device)
 {
     CD3DX12_DESCRIPTOR_RANGE gbufferRange;
-    gbufferRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, GBuffer::BufferCount, 0);
+    gbufferRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, GBuffer::SurfaceBufferCount, 0);
     CD3DX12_DESCRIPTOR_RANGE lightCbvRange;
     lightCbvRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 1);
     CD3DX12_DESCRIPTOR_RANGE shadowRange;
@@ -355,19 +360,23 @@ void RenderingSystem::BuildParticleRootSignatures(ID3D12Device* device)
 
 void RenderingSystem::BuildShaders()
 {
-    mGeometryVS = CompileShader(L"shader.hlsl", "GeometryVS", "vs_5_0");
-    mInstancedGeometryVS = CompileShader(L"shader.hlsl", "InstancedGeometryVS", "vs_5_0");
-    mGeometryPS = CompileShader(L"shader.hlsl", "GeometryPS", "ps_5_0");
-    mTessellationVS = CompileShader(L"shader.hlsl", "TessellationVS", "vs_5_0");
-    mTessellationHS = CompileShader(L"shader.hlsl", "TessellationHS", "hs_5_0");
-    mTessellationDS = CompileShader(L"shader.hlsl", "TessellationDS", "ds_5_0");
-    mLightingVS = CompileShader(L"shader.hlsl", "LightingVS", "vs_5_0");
-    mLightingPS = CompileShader(L"shader.hlsl", "LightingPS", "ps_5_0");
-    mShadowVS = CompileShader(L"shader.hlsl", "ShadowVS", "vs_5_0");
-    mParticleCS = CompileShader(L"shader.hlsl", "ParticleCS", "cs_5_0");
-    mParticleVS = CompileShader(L"shader.hlsl", "ParticleVS", "vs_5_0");
-    mParticleGS = CompileShader(L"shader.hlsl", "ParticleGS", "gs_5_0");
-    mParticlePS = CompileShader(L"shader.hlsl", "ParticlePS", "ps_5_0");
+    mSponzaVS = CompileShader(L"shaders/Sponza.hlsl", "SponzaVS", "vs_5_0");
+    mSponzaPS = CompileShader(L"shaders/Sponza.hlsl", "SponzaPS", "ps_5_0");
+    mCubesVS = CompileShader(L"shaders/Cubes.hlsl", "CubesVS", "vs_5_0");
+    mCubesPS = CompileShader(L"shaders/Cubes.hlsl", "CubesPS", "ps_5_0");
+    mTerrainVS = CompileShader(L"shaders/Terrain.hlsl", "TerrainVS", "vs_5_0");
+    mTerrainPS = CompileShader(L"shaders/Terrain.hlsl", "TerrainPS", "ps_5_0");
+    mTessellationVS = CompileShader(L"shaders/Tessellation.hlsl", "TessellationVS", "vs_5_0");
+    mTessellationHS = CompileShader(L"shaders/Tessellation.hlsl", "TessellationHS", "hs_5_0");
+    mTessellationDS = CompileShader(L"shaders/Tessellation.hlsl", "TessellationDS", "ds_5_0");
+    mTessellationPS = CompileShader(L"shaders/Tessellation.hlsl", "TessellationPS", "ps_5_0");
+    mLightingVS = CompileShader(L"shaders/Lighting.hlsl", "LightingVS", "vs_5_0");
+    mLightingPS = CompileShader(L"shaders/Lighting.hlsl", "LightingPS", "ps_5_0");
+    mShadowVS = CompileShader(L"shaders/Shadows.hlsl", "ShadowVS", "vs_5_0");
+    mParticleCS = CompileShader(L"shaders/Particles.hlsl", "ParticleCS", "cs_5_0");
+    mParticleVS = CompileShader(L"shaders/Particles.hlsl", "ParticleVS", "vs_5_0");
+    mParticleGS = CompileShader(L"shaders/Particles.hlsl", "ParticleGS", "gs_5_0");
+    mParticlePS = CompileShader(L"shaders/Particles.hlsl", "ParticlePS", "ps_5_0");
 }
 
 void RenderingSystem::BuildPSOs(ID3D12Device* device, DXGI_FORMAT backBufferFormat,
@@ -379,8 +388,8 @@ void RenderingSystem::BuildPSOs(ID3D12Device* device, DXGI_FORMAT backBufferForm
     D3D12_GRAPHICS_PIPELINE_STATE_DESC geo = {};
     geo.InputLayout = { inputLayout.data(), (UINT)inputLayout.size() };
     geo.pRootSignature = mGeometryRootSignature.Get();
-    geo.VS = { mGeometryVS->GetBufferPointer(), mGeometryVS->GetBufferSize() };
-    geo.PS = { mGeometryPS->GetBufferPointer(), mGeometryPS->GetBufferSize() };
+    geo.VS = { mSponzaVS->GetBufferPointer(), mSponzaVS->GetBufferSize() };
+    geo.PS = { mSponzaPS->GetBufferPointer(), mSponzaPS->GetBufferSize() };
     geo.RasterizerState = CD3DX12_RASTERIZER_DESC(D3D12_DEFAULT);
     geo.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     geo.BlendState = CD3DX12_BLEND_DESC(D3D12_DEFAULT);
@@ -391,6 +400,7 @@ void RenderingSystem::BuildPSOs(ID3D12Device* device, DXGI_FORMAT backBufferForm
     geo.RTVFormats[0] = gbuffer->Format(0);
     geo.RTVFormats[1] = gbuffer->Format(1);
     geo.RTVFormats[2] = gbuffer->Format(2);
+    geo.RTVFormats[3] = gbuffer->Format(3);
     geo.DSVFormat = depthStencilFormat;
     geo.SampleDesc = { 1, 0 };
     ThrowIfFailedRS(device->CreateGraphicsPipelineState(&geo, IID_PPV_ARGS(&mGeometryPSO)));
@@ -399,9 +409,19 @@ void RenderingSystem::BuildPSOs(ID3D12Device* device, DXGI_FORMAT backBufferForm
     wire.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME;
     ThrowIfFailedRS(device->CreateGraphicsPipelineState(&wire, IID_PPV_ARGS(&mGeometryWirePSO)));
 
+    // Same geometry layout/root signature, but a separate terrain VS/PS.
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC terrain = geo;
+    terrain.VS = { mTerrainVS->GetBufferPointer(), mTerrainVS->GetBufferSize() };
+    terrain.PS = { mTerrainPS->GetBufferPointer(), mTerrainPS->GetBufferSize() };
+    ThrowIfFailedRS(device->CreateGraphicsPipelineState(&terrain, IID_PPV_ARGS(&mTerrainPSO)));
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC terrainWire = terrain;
+    terrainWire.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME;
+    ThrowIfFailedRS(device->CreateGraphicsPipelineState(&terrainWire, IID_PPV_ARGS(&mTerrainWirePSO)));
+
     D3D12_GRAPHICS_PIPELINE_STATE_DESC instanced = geo;
     instanced.InputLayout = { instancedInputLayout.data(), (UINT)instancedInputLayout.size() };
-    instanced.VS = { mInstancedGeometryVS->GetBufferPointer(), mInstancedGeometryVS->GetBufferSize() };
+    instanced.VS = { mCubesVS->GetBufferPointer(), mCubesVS->GetBufferSize() };
+    instanced.PS = { mCubesPS->GetBufferPointer(), mCubesPS->GetBufferSize() };
     ThrowIfFailedRS(device->CreateGraphicsPipelineState(
         &instanced, IID_PPV_ARGS(&mInstancedGeometryPSO)));
 
@@ -414,6 +434,7 @@ void RenderingSystem::BuildPSOs(ID3D12Device* device, DXGI_FORMAT backBufferForm
     tessellation.VS = { mTessellationVS->GetBufferPointer(), mTessellationVS->GetBufferSize() };
     tessellation.HS = { mTessellationHS->GetBufferPointer(), mTessellationHS->GetBufferSize() };
     tessellation.DS = { mTessellationDS->GetBufferPointer(), mTessellationDS->GetBufferSize() };
+    tessellation.PS = { mTessellationPS->GetBufferPointer(), mTessellationPS->GetBufferSize() };
     tessellation.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_PATCH;
     ThrowIfFailedRS(device->CreateGraphicsPipelineState(
         &tessellation, IID_PPV_ARGS(&mTessellationPSO)));
@@ -437,7 +458,7 @@ void RenderingSystem::BuildPSOs(ID3D12Device* device, DXGI_FORMAT backBufferForm
     light.SampleMask = UINT_MAX;
     light.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     light.NumRenderTargets = 1;
-    light.RTVFormats[0] = backBufferFormat;
+    light.RTVFormats[0] = TemporalAA::ColorFormat;
     light.SampleDesc = { 1, 0 };
     ThrowIfFailedRS(device->CreateGraphicsPipelineState(&light, IID_PPV_ARGS(&mLightingPSO)));
 
@@ -481,6 +502,7 @@ void RenderingSystem::BuildPSOs(ID3D12Device* device, DXGI_FORMAT backBufferForm
     particle.RTVFormats[0] = gbuffer->Format(0);
     particle.RTVFormats[1] = gbuffer->Format(1);
     particle.RTVFormats[2] = gbuffer->Format(2);
+    particle.RTVFormats[3] = gbuffer->Format(3);
     particle.DSVFormat = depthStencilFormat;
     particle.SampleDesc = { 1, 0 };
     ThrowIfFailedRS(device->CreateGraphicsPipelineState(&particle,

@@ -11,6 +11,7 @@
 #include "GBuffer.h"
 #include "RenderingSystem.h"
 #include "TerrainMesh.h"
+#include "TemporalAA.h"
 
 using namespace DirectX;
 
@@ -65,6 +66,7 @@ struct SceneObject
 struct InstanceData
 {
     XMFLOAT4 PositionScale;
+    XMFLOAT4 PreviousPositionScale;
 };
 
 struct FrustumPlane
@@ -92,6 +94,9 @@ struct CBPerObject
     float      UseNormalMap;
     float      DisplacementScale;
     XMFLOAT2   RenderTargetSize;
+    XMFLOAT4X4 PreviousWorld;
+    XMFLOAT4X4 CurrentViewProj;
+    XMFLOAT4X4 PreviousViewProj;
 };
 
 struct CBShadow
@@ -120,6 +125,10 @@ struct CBParticleRender
     XMFLOAT3 CameraRight; float ParticleSize;
     XMFLOAT3 CameraUp;    float Padding0;
     XMFLOAT3 EyePosition; float Padding1;
+    XMFLOAT4X4 CurrentViewProj;
+    XMFLOAT4X4 PreviousViewProj;
+    XMFLOAT3 PreviousCameraRight; float FrameTime;
+    XMFLOAT3 PreviousCameraUp; float Padding2;
 };
 
 class SponzaApp : public D3DApp
@@ -135,7 +144,7 @@ public:
     void OnMouseMove(WPARAM btnState, int x, int y);
     void OnMouseWheel(short delta);
 
-    // Клавиатура — переключение wireframe
+    // Клавиатура - переключение wireframe
     void OnKeyboardInput(WPARAM key) override;
 
 protected:
@@ -210,7 +219,8 @@ private:
     static const int kParticleBufferUavStart = kParticleBufferSrvStart + 2;
     static const int kTerrainColorSrvIndex = kParticleBufferUavStart + 2;
     static const int kTerrainCbvIndex = kTerrainColorSrvIndex + 1;
-    static const int kTotalSrvSlots = kTerrainCbvIndex + 1;
+    static const int kTemporalSrvStart = kTerrainCbvIndex + 1;
+    static const int kTotalSrvSlots = kTemporalSrvStart + 3;
     static const UINT kCascadeCount = 3;
     static const UINT kShadowMapSize = 2048;
     static const UINT kParticleCount = 512;
@@ -256,6 +266,11 @@ private:
 
     ComPtr<ID3D12Resource>   mInstanceBuffer;
     BYTE*                     mInstanceMappedData = nullptr;
+    ComPtr<ID3D12Resource> mDemoInstanceBuffer;
+    BYTE* mDemoInstanceMappedData = nullptr;
+    D3D12_VERTEX_BUFFER_VIEW mDemoInstanceView = {};
+    InstanceData mDemoInstance = {};
+    float mDemoTime = 0.f;
     D3D12_VERTEX_BUFFER_VIEW mInstanceVbView = {};
     std::vector<SceneObject> mSceneObjects;
     std::vector<InstanceData> mVisibleInstances;
@@ -294,11 +309,21 @@ private:
     std::vector<D3D12_INPUT_ELEMENT_DESC> mInstancedInputLayout;
     GBuffer mGBuffer;
     RenderingSystem mRenderingSystem;
+    TemporalAA mTemporalAA;
+    bool mTaaEnabled = true;
+    bool mTaaClamp = true;
+    bool mTaaReprojection = true;
+    bool mShowMotionVectors = false;
+    bool mDemoMoving = false;
+    bool mResetTemporal = true;
+    UINT mTaaFrame = 0;
+    XMFLOAT4X4 mPreviousViewProj = {}, mCurrentViewProj = {};
+    XMFLOAT3 mPreviousCameraRight = {}, mPreviousCameraUp = {};
     CBFrameLights mLights = {};
     std::vector<ShotLight> mShotLights;
     int mNextShotColor = 0;
 
-    // Флаг wireframe режима — переключается кнопкой F
+    // Флаг wireframe режима - переключается кнопкой F
     bool mWireframe = false;
     bool mFrustumCullingEnabled = true;
     bool mOctreeCullingEnabled = true;

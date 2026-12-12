@@ -141,6 +141,7 @@
     <ClCompile Include="RenderingSystem.cpp" />
     <ClCompile Include="SponzaApp.cpp" />
     <ClCompile Include="TerrainMesh.cpp" />
+    <ClCompile Include="TemporalAA.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="D3DApp.h" />
@@ -149,12 +150,22 @@
     <ClInclude Include="RenderingSystem.h" />
     <ClInclude Include="SponzaApp.h" />
     <ClInclude Include="TerrainMesh.h" />
+    <ClInclude Include="TemporalAA.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />
-    <None Include="shader.hlsl">
-      <FileType>Document</FileType>
-    </None>
+    <None Include="shaders\Terrain.hlsl" />
+    <None Include="shaders\TemporalAA.hlsl" />
+    <None Include="shaders\Sponza.hlsl" />
+    <None Include="shaders\Cubes.hlsl" />
+    <None Include="shaders\Tessellation.hlsl" />
+    <None Include="shaders\Particles.hlsl" />
+    <None Include="shaders\Lighting.hlsl" />
+    <None Include="shaders\Shadows.hlsl" />
+    <None Include="shaders\Observer.hlsl" />
+    <None Include="shaders\ShaderTypes.hlsli" />
+    <None Include="shaders\ObjectConstants.hlsli" />
+    <None Include="shaders\GeometryCommon.hlsli" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
@@ -172,9 +183,10 @@
       <SponzaAsset Include="$(ProjectDir)sponza\**\*" />
       <TessellationAsset Include="$(ProjectDir)tessellation\**\*" />
       <TerrainAsset Include="$(ProjectDir)terrain\*.png" />
+      <ShaderAsset Include="$(ProjectDir)shaders\*.hlsl;$(ProjectDir)shaders\*.hlsli" />
     </ItemGroup>
-    <Copy SourceFiles="$(ProjectDir)shader.hlsl"
-          DestinationFiles="$(OutDir)shader.hlsl"
+    <Copy SourceFiles="@(ShaderAsset)"
+          DestinationFiles="@(ShaderAsset->'$(OutDir)shaders\%(Filename)%(Extension)')"
           SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(SponzaAsset)"
           DestinationFiles="@(SponzaAsset->'$(OutDir)sponza\%(RecursiveDir)%(Filename)%(Extension)')"
